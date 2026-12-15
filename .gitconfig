@@ -5,6 +5,9 @@
 	name = Yoshimasa Niwa
 	email = niw@niw.at
 
+[init]
+	defaultBranch = main
+
 [alias]
 	# See also `shared/git.sh`.
 	br = branch --color
