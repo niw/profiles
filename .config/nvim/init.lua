@@ -64,10 +64,8 @@ set_file_encodings()
 
 -- {{{ Global Options
 
-local function reset_option(option)
-  -- See `runtime/lua/vim/_options.lua`.
-  -- It's a bit difficult to extend each `Option`.
-  option = option._info.default
+local function reset_option(name)
+  vim.o[name] = vim.api.nvim_get_option_info2(name, {}).default
 end
 
 local function enable_option_flags(option, ...)
@@ -109,7 +107,7 @@ vim.o.shiftround = true
 -- Cursor and Backspace
 
 -- Allow h, l, <Left> and <Right> to move to the previous/next line.
-reset_option(vim.opt.whichwrap)
+reset_option('whichwrap')
 enable_option_flags(vim.opt.whichwrap, '<', '>', '[', ']', 'h', 'l')
 -- Disable mouse if it is not 'gui'.
 if vim.fn.has('gui') == 0 then
@@ -131,7 +129,7 @@ vim.o.cmdheight = 2
 -- Default height for a preview window.
 vim.o.previewheight = 40
 -- Highlight a pair of < and >.
-reset_option(vim.opt.matchpairs)
+reset_option('matchpairs')
 vim.opt.matchpairs:append({ '<:>' })
 -- Disable to translate menu.
 vim.o.langmenu = 'none'
@@ -166,7 +164,7 @@ vim.o.pumwidth = 20
 
 -- Use multibyte aware format.
 -- See `:help fo-table`.
-reset_option(vim.opt.formatoptions)
+reset_option('formatoptions')
 enable_option_flags(vim.opt.formatoptions, 'm', 'M')
 
 -- Disable swap file.
