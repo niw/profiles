@@ -1,0 +1,143 @@
+#!/bin/sh
+# Generates a shell command from a natural language request and writes it to
+# stdout.
+#
+# `LLM_CLI_COMPLETION_LINE` gives the command line being edited. When it is
+# given, the output is that command line rewritten to satisfy the request,
+# meant to replace it as a whole.
+#
+# Environment:
+#   LLM_CLI_COMPLETION_LINE     Command line to rewrite.
+#   LLM_CLI_COMPLETION_BACKEND  `codex` or `claude`, defaults to the first one
+#                               found in `PATH`.
+#   LLM_CLI_COMPLETION_MODEL    Model name passed to the backend.
+#   LLM_CLI_COMPLETION_EFFORT   Reasoning effort, `low` by default to keep the
+#                               round trip short.
+#   LLM_CLI_COMPLETION_SHELL    Shell name told to the model.
+
+set -u
+
+request=$*
+
+if [ -z "$request" ]; then
+  echo "usage: llm-cli-completion <request>" >&2
+  exit 2
+fi
+
+backend=${LLM_CLI_COMPLETION_BACKEND:-}
+if [ -z "$backend" ]; then
+  for candidate in codex claude; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      backend=$candidate
+      break
+    fi
+  done
+fi
+
+if [ -z "$backend" ]; then
+  echo "llm-cli-completion: neither codex nor claude is available" >&2
+  exit 1
+fi
+
+if ! command -v "$backend" >/dev/null 2>&1; then
+  echo "llm-cli-completion: $backend is not available" >&2
+  exit 1
+fi
+
+line=${LLM_CLI_COMPLETION_LINE:-}
+
+if [ -n "$line" ]; then
+  instruction="The user is editing this command line:
+$line
+Apply the request to it and output ONLY the resulting complete command line.
+Keep the parts that the request does not concern as they are."
+else
+  instruction="Output ONLY a single command that does what the user asks."
+fi
+
+system="You are a shell command generator.
+$instruction
+Do not explain, do not use markdown, and do not use code fences.
+Operating system: $(uname -s) $(uname -r)
+Shell: ${LLM_CLI_COMPLETION_SHELL:-sh}
+Current directory: $(pwd)"
+
+error_file=$(mktemp "${TMPDIR:-/tmp}/llm-cli-completion.XXXXXX") || exit 1
+trap 'rm -f "$error_file"' EXIT
+trap 'rm -f "$error_file"; exit 130' HUP INT TERM
+
+# NOTE: Both backends are agents that keep reading stdin when it is not a
+# terminal, so stdin has to be closed explicitly.
+case $backend in
+  codex)
+    output=$(
+      codex exec \
+        --ephemeral \
+        --skip-git-repo-check \
+        --color never \
+        --sandbox read-only \
+        --config model_reasoning_effort="${LLM_CLI_COMPLETION_EFFORT:-low}" \
+        --model "${LLM_CLI_COMPLETION_MODEL:-gpt-5.6-luna}" \
+        "$system
+
+Request: $request" \
+        </dev/null 2>"$error_file"
+    )
+    backend_status=$?
+    ;;
+  claude)
+    output=$(
+      claude \
+        --print \
+        --no-session-persistence \
+        --strict-mcp-config \
+        --model "${LLM_CLI_COMPLETION_MODEL:-sonnet}" \
+        --effort "${LLM_CLI_COMPLETION_EFFORT:-low}" \
+        --system-prompt "$system" \
+        "$request" \
+        </dev/null 2>"$error_file"
+    )
+    backend_status=$?
+    ;;
+  *)
+    echo "llm-cli-completion: unknown backend $backend" >&2
+    exit 1
+    ;;
+esac
+
+if [ "$backend_status" -ne 0 ]; then
+  echo "llm-cli-completion: $backend exited with $backend_status" >&2
+  tail -n 5 "$error_file" >&2
+  exit "$backend_status"
+fi
+
+# Drop code fences the model may have added anyway, then the blank lines
+# around the command.
+command_text=$(
+  printf '%s\n' "$output" | awk '
+    /^[[:space:]]*```/ { next }
+    { lines[++count] = $0 }
+    END {
+      first = 1
+      while (first <= count && lines[first] ~ /^[[:space:]]*$/) first++
+      last = count
+      while (last >= first && lines[last] ~ /^[[:space:]]*$/) last--
+      for (i = first; i <= last; i++) {
+        printf "%s", lines[i]
+        if (i < last) printf "\n"
+      }
+    }
+  '
+)
+
+if [ -z "$command_text" ]; then
+  echo "llm-cli-completion: $backend returned no command" >&2
+  exit 1
+fi
+
+# A trailing newline would end up in the command line buffer of the caller.
+if [ -t 1 ]; then
+  printf '%s\n' "$command_text"
+else
+  printf '%s' "$command_text"
+fi
